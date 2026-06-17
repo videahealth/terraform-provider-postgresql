@@ -103,12 +103,18 @@ func resourcePostgreSQLGrantRolePlannedSQL(_ context.Context, d *schema.Resource
 		return d.SetNewComputed(plannedSQLKey)
 	}
 
-	statements := []string{
-		createRevokeRoleQuery(d.Get),
-		createGrantRoleQuery(d.Get),
-	}
+	return d.SetNew(plannedSQLKey, renderGrantRoleStatements(d.Get))
+}
 
-	return d.SetNew(plannedSQLKey, statements)
+// renderGrantRoleStatements builds the REVOKE/GRANT statements a
+// postgresql_grant_role apply runs. Shared by CustomizeDiff (plan time) and
+// Create (apply time) so planned_sql is identical in both and is persisted to
+// state on apply.
+func renderGrantRoleStatements(getter ResourceSchemeGetter) []string {
+	return []string{
+		createRevokeRoleQuery(getter),
+		createGrantRoleQuery(getter),
+	}
 }
 
 func resourcePostgreSQLGrantRoleRead(db *DBConnection, d *schema.ResourceData) error {
@@ -150,6 +156,11 @@ func resourcePostgreSQLGrantRoleCreate(db *DBConnection, d *schema.ResourceData)
 	}
 
 	d.SetId(generateGrantRoleID(d))
+
+	// Persist the rendered SQL so the Computed planned_sql survives apply.
+	if err := d.Set(plannedSQLKey, renderGrantRoleStatements(d.Get)); err != nil {
+		return err
+	}
 
 	return readGrantRole(db, d)
 }

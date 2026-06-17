@@ -42,7 +42,12 @@ func allNewValuesKnown(d *schema.ResourceDiff, keys ...string) bool {
 // changed attribute and the new value otherwise. This mirrors the revoke step
 // of an in-place update, which revokes the previously-granted privileges before
 // granting the new set.
-func previousValueGetter(d *schema.ResourceDiff) ResourceSchemeGetter {
+//
+// It accepts anything exposing Get/GetChange/HasChange so it can be used both
+// from a CustomizeDiff (*schema.ResourceDiff, plan time) and from a
+// Create/Update (*schema.ResourceData, apply time) — the apply path renders and
+// persists planned_sql so it stays stable on subsequent plans.
+func previousValueGetter(d changeAwareGetter) ResourceSchemeGetter {
 	return func(name string) any {
 		if d.HasChange(name) {
 			old, _ := d.GetChange(name)
@@ -50,4 +55,13 @@ func previousValueGetter(d *schema.ResourceDiff) ResourceSchemeGetter {
 		}
 		return d.Get(name)
 	}
+}
+
+// changeAwareGetter is satisfied by both *schema.ResourceDiff and
+// *schema.ResourceData, letting plan-time and apply-time code share the same
+// SQL-rendering helpers.
+type changeAwareGetter interface {
+	Get(string) interface{}
+	GetChange(string) (interface{}, interface{})
+	HasChange(string) bool
 }

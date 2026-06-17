@@ -109,17 +109,24 @@ func resourcePostgreSQLDefaultPrivilegesPlannedSQL(_ context.Context, d *schema.
 		return d.SetNewComputed(plannedSQLKey)
 	}
 
+	return d.SetNew(plannedSQLKey, renderDefaultPrivilegesStatements(d.Get))
+}
+
+// renderDefaultPrivilegesStatements builds the ALTER DEFAULT PRIVILEGES
+// REVOKE/GRANT statements a postgresql_default_privileges apply runs. Shared by
+// CustomizeDiff (plan time) and CreateOrUpdate (apply time) so planned_sql is
+// identical in both and is persisted to state on apply.
+func renderDefaultPrivilegesStatements(getter ResourceSchemeGetter) []string {
 	privileges := []string{}
-	for _, priv := range d.Get("privileges").(*schema.Set).List() {
+	for _, priv := range getter("privileges").(*schema.Set).List() {
 		privileges = append(privileges, priv.(string))
 	}
 
-	statements := []string{createDefaultPrivilegesRevokeQuery(d.Get)}
+	statements := []string{createDefaultPrivilegesRevokeQuery(getter)}
 	if len(privileges) > 0 {
-		statements = append(statements, createDefaultPrivilegesGrantQuery(d.Get, privileges))
+		statements = append(statements, createDefaultPrivilegesGrantQuery(getter, privileges))
 	}
-
-	return d.SetNew(plannedSQLKey, statements)
+	return statements
 }
 
 func resourcePostgreSQLDefaultPrivilegesRead(db *DBConnection, d *schema.ResourceData) error {
@@ -223,6 +230,11 @@ func resourcePostgreSQLDefaultPrivilegesCreate(db *DBConnection, d *schema.Resou
 	}
 
 	d.SetId(generateDefaultPrivilegesID(d))
+
+	// Persist the rendered SQL so the Computed planned_sql survives apply.
+	if err := d.Set(plannedSQLKey, renderDefaultPrivilegesStatements(d.Get)); err != nil {
+		return err
+	}
 
 	txn, err = startTransaction(db.client, d.Get("database").(string))
 	if err != nil {

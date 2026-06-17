@@ -140,11 +140,6 @@ func resourcePostgreSQLGrantPlannedSQL(_ context.Context, d *schema.ResourceDiff
 		return d.SetNewComputed(plannedSQLKey)
 	}
 
-	privileges := []string{}
-	for _, priv := range d.Get("privileges").(*schema.Set).List() {
-		privileges = append(privileges, priv.(string))
-	}
-
 	// A pure in-place update revokes the previously-granted privileges before
 	// granting the new set; create/replace revokes the current values.
 	revokeGetter := ResourceSchemeGetter(d.Get)
@@ -152,15 +147,28 @@ func resourcePostgreSQLGrantPlannedSQL(_ context.Context, d *schema.ResourceDiff
 		revokeGetter = previousValueGetter(d)
 	}
 
+	return d.SetNew(plannedSQLKey, renderGrantStatements(d.Get, revokeGetter))
+}
+
+// renderGrantStatements builds the exact REVOKE/GRANT statements a
+// postgresql_grant apply will run. Shared by the CustomizeDiff (plan time) and
+// CreateOrUpdate (apply time) so planned_sql is identical in both, and so the
+// apply path can persist it — otherwise the Computed attribute is never written
+// to state and every subsequent plan re-renders it.
+func renderGrantStatements(getter, revokeGetter ResourceSchemeGetter) []string {
+	privileges := []string{}
+	for _, priv := range getter("privileges").(*schema.Set).List() {
+		privileges = append(privileges, priv.(string))
+	}
+
 	statements := []string{}
 	if revoke := createRevokeQuery(revokeGetter); revoke != "" {
 		statements = append(statements, revoke)
 	}
 	if len(privileges) > 0 {
-		statements = append(statements, createGrantQuery(d.Get, privileges))
+		statements = append(statements, createGrantQuery(getter, privileges))
 	}
-
-	return d.SetNew(plannedSQLKey, statements)
+	return statements
 }
 
 func resourcePostgreSQLGrantRead(db *DBConnection, d *schema.ResourceData) error {
@@ -270,6 +278,17 @@ func resourcePostgreSQLGrantCreateOrUpdate(db *DBConnection, d *schema.ResourceD
 	}
 
 	d.SetId(generateGrantID(d))
+
+	// Persist the rendered SQL so the Computed planned_sql survives apply and
+	// stays stable on subsequent plans. usePrevious mirrors the revoke that just
+	// ran (in-place updates revoke the previous privileges).
+	revokeGetter := ResourceSchemeGetter(d.Get)
+	if usePrevious {
+		revokeGetter = previousValueGetter(d)
+	}
+	if err := d.Set(plannedSQLKey, renderGrantStatements(d.Get, revokeGetter)); err != nil {
+		return err
+	}
 
 	txn, err = startTransaction(db.client, database)
 	if err != nil {
