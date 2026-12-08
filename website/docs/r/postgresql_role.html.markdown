@@ -170,6 +170,24 @@ resource "postgresql_role" "app_user" {
 
 * `assume_role` - (Optional) Defines the role to switch to at login via [`SET ROLE`](https://www.postgresql.org/docs/current/sql-set-role.html).
 
+* `parameters` - (Optional) A map of configuration parameters to set for the role with
+  `ALTER ROLE ... SET`, for any parameter that has no attribute of its own, e.g.
+  `{ "pgaudit.log" = "write,ddl,role" }`. Every new session of the role starts with them.
+  This attribute is a videahealth fork addition; it is not in the upstream provider.
+    * Only the parameters listed are managed. A setting made outside Terraform that the
+      map never names is not shown as drift and is not reset. Removing a parameter from the
+      map runs `ALTER ROLE ... RESET` for it.
+    * `search_path`, `statement_timeout`, `idle_in_transaction_session_timeout` and `role`
+      are refused here: use `search_path`, `statement_timeout`,
+      `idle_in_transaction_session_timeout` and `assume_role`.
+    * Each value is sent as one string literal. A list-valued parameter whose elements
+      Postgres quotes separately (`session_preload_libraries` and the like) is stored as a
+      single element.
+    * An imported role starts with an empty map, so the first apply sets the listed
+      parameters again even if the role already has them.
+    * Setting a parameter only a superuser may set, such as `pgaudit.log`, needs superuser
+      or, from PostgreSQL 15, `SET` privilege on that parameter (`GRANT SET ON PARAMETER`).
+
 ## Import Example
 
 `postgresql_role` supports importing resources.  Supposing the following
