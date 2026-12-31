@@ -14,6 +14,100 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
 
+func TestParseTimeoutMilliseconds(t *testing.T) {
+	valid := map[string]int{
+		"0": 0, "1800000": 1800000, "30min": 1800000, "30 min": 1800000, "2min": 120000,
+		"500ms": 500, "90s": 90000, "1h": 3600000, "1d": 86400000,
+		"1500us": 2, "2500us": 2, "400us": 0,
+	}
+	for value, expected := range valid {
+		actual, err := parseTimeoutMilliseconds(value)
+		if err != nil || actual != expected {
+			t.Errorf("%q: expected %d, got %d (error: %v)", value, expected, actual, err)
+		}
+	}
+	for _, value := range []string{"", "min", "30MIN", "30 minutes", "1.5h", "abc"} {
+		if actual, err := parseTimeoutMilliseconds(value); err == nil {
+			t.Errorf("%q: expected an error, got %d", value, actual)
+		}
+	}
+}
+
+// The parsed value must be the one PostgreSQL itself uses for the same text.
+func TestAccParseTimeoutMilliseconds_MatchesPostgres(t *testing.T) {
+	skipIfNotAcc(t)
+	testAccPreCheck(t)
+
+	config := getTestConfig(t)
+	db, err := sql.Open("postgres", config.connStr("postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB(t, db)
+
+	for _, value := range []string{"0", "1800000", "30min", "30 min", "500ms", "90s", "1h", "1d", "1500us", "2500us", "400us"} {
+		var expected int
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec("SELECT set_config('statement_timeout', $1, true)", value); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.QueryRow("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'").Scan(&expected); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if actual, err := parseTimeoutMilliseconds(value); err != nil || actual != expected {
+			t.Errorf("%q: PostgreSQL uses %d, got %d (error: %v)", value, expected, actual, err)
+		}
+	}
+}
+
+// A role whose timeouts were set outside Terraform as durations can be imported and planned,
+// and an equal value in the configuration is not a change.
+func TestAccPostgresqlRole_TimeoutsWithUnits(t *testing.T) {
+	skipIfNotAcc(t)
+
+	const role = "tf_tests_timeout_units"
+	testConfig := getTestConfig(t)
+	dsn := testConfig.connStr("postgres")
+	config := fmt.Sprintf(`
+resource "postgresql_role" "units" {
+  name                                = %q
+  login                               = true
+  statement_timeout                   = 1800000
+  idle_in_transaction_session_timeout = 120000
+}`, role)
+
+	resource.Test(t, resource.TestCase{
+		PreCheck:     func() { testAccPreCheck(t) },
+		Providers:    testAccProviders,
+		CheckDestroy: testAccCheckPostgresqlRoleDestroy,
+		Steps: []resource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					dbExecute(t, dsn, "ALTER ROLE "+role+" SET statement_timeout = '30min'")
+					dbExecute(t, dsn, "ALTER ROLE "+role+" SET idle_in_transaction_session_timeout = '2min'")
+				},
+				Config:   config,
+				PlanOnly: true,
+			},
+			{
+				ResourceName:      "postgresql_role.units",
+				ImportState:       true,
+				ImportStateVerify: true,
+				ImportStateVerifyIgnore: []string{
+					"encrypted_password", "skip_drop_role", "skip_reassign_owned",
+				},
+			},
+		},
+	})
+}
+
 func TestAccPostgresqlRole_Basic(t *testing.T) {
 	resource.Test(t, resource.TestCase{
 		PreCheck: func() {
