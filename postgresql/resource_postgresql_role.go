@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 
@@ -571,16 +572,43 @@ func readSearchPath(roleConfig pq.ByteaArray) []string {
 	return nil
 }
 
+// timeoutUnits are the time units PostgreSQL accepts in a setting (case-sensitive), in
+// milliseconds. A value with no unit is in milliseconds.
+var timeoutUnits = map[string]float64{
+	"":    1,
+	"us":  0.001,
+	"ms":  1,
+	"s":   1000,
+	"min": 60 * 1000,
+	"h":   60 * 60 * 1000,
+	"d":   24 * 60 * 60 * 1000,
+}
+
+// parseTimeoutMilliseconds reads a timeout as rolconfig stores it. PostgreSQL keeps the text
+// ALTER ROLE was given, so the same setting can be "1800000" or "30min". A fraction ("1.5h")
+// is an error: PostgreSQL has its own rounding for those.
+func parseTimeoutMilliseconds(value string) (int, error) {
+	number := strings.TrimRight(value, "abcdefghijklmnopqrstuvwxyz")
+	factor, ok := timeoutUnits[value[len(number):]]
+	if !ok {
+		return 0, fmt.Errorf("unknown time unit in %q", value)
+	}
+	amount, err := strconv.Atoi(strings.TrimSpace(number))
+	if err != nil {
+		return 0, err
+	}
+	return int(math.RoundToEven(float64(amount) * factor)), nil
+}
+
 // readIdleInTransactionSessionTimeout searches for an idle_in_transaction_session_timeout entry in the rolconfig array.
 // In case no such value is present, it returns nil.
 func readIdleInTransactionSessionTimeout(roleConfig pq.ByteaArray) (int, error) {
 	for _, v := range roleConfig {
 		config := string(v)
 		if strings.HasPrefix(config, roleIdleInTransactionSessionTimeoutAttr) {
-			var result = strings.Split(strings.TrimPrefix(config, roleIdleInTransactionSessionTimeoutAttr+"="), ", ")
-			res, err := strconv.Atoi(result[0])
+			res, err := parseTimeoutMilliseconds(strings.TrimPrefix(config, roleIdleInTransactionSessionTimeoutAttr+"="))
 			if err != nil {
-				return -1, fmt.Errorf("error reading statement_timeout: %w", err)
+				return -1, fmt.Errorf("error reading %s: %w", roleIdleInTransactionSessionTimeoutAttr, err)
 			}
 			return res, nil
 		}
@@ -594,10 +622,9 @@ func readStatementTimeout(roleConfig pq.ByteaArray) (int, error) {
 	for _, v := range roleConfig {
 		config := string(v)
 		if strings.HasPrefix(config, roleStatementTimeoutAttr) {
-			var result = strings.Split(strings.TrimPrefix(config, roleStatementTimeoutAttr+"="), ", ")
-			res, err := strconv.Atoi(result[0])
+			res, err := parseTimeoutMilliseconds(strings.TrimPrefix(config, roleStatementTimeoutAttr+"="))
 			if err != nil {
-				return -1, fmt.Errorf("error reading statement_timeout: %w", err)
+				return -1, fmt.Errorf("error reading %s: %w", roleStatementTimeoutAttr, err)
 			}
 			return res, nil
 		}
